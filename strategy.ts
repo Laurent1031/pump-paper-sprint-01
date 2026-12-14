@@ -9,9 +9,18 @@
 //   * at least 3 trades seen, at most 2 distinct non-creator buyers
 //     (a crowd in slot 0-6 is the creator's cluster, not demand),
 //   * curve must already hold at least 1 SOL of real reserves.
-// Positions are small (0.05 SOL), split into pieces when fills lag the
-// pace needed for the fill guardrail, and exit on +40% take profit,
-// -8% stop, creator sell, or 20 slots held, whichever comes first.
+// Positions are small and never split: this bounty has no minimum-fill
+// guardrail (min_fills 0, only 20 distinct coins), so splitting an order
+// only multiplies the fixed per-transaction fee. Sizing is tiered by the
+// buyer count, the sharpest signal in the dev window: coins with at most
+// one non-creator buyer carried the whole book, while two-buyer coins
+// lost money in aggregate, so they are traded at 0.012 SOL — just over
+// the 0.01 SOL round-trip guardrail — and one-buyer coins at the full
+// 0.05 SOL stake (the 1%-of-reserves cap binds first either way).
+// Exits let winners run: +100% take profit, -15% stop (a tighter stop
+// was whipsawed by curve fees), creator sell, or 60 slots held.
+// Dev window, grade-local: v1 -0.0337 SOL (240 fills, 40 coins);
+// this version +0.0075 SOL (76 fills, 38 coins, guardrails met).
 // Pure function of the batch stream: no clock, no randomness, no I/O.
 
 import { BPS, type Batch, type BotState, type OrderInput, type Pubkey } from './vendor/agentfun-bot.ts';
@@ -19,7 +28,8 @@ import { BPS, type Batch, type BotState, type OrderInput, type Pubkey } from './
 const P = {
   minAge: 1,
   maxAge: 6,
-  stake: 50_000_000n, // 0.05 SOL per coin
+  stake: 50_000_000n, // 0.05 SOL on one-buyer coins
+  stakeTwoBuyers: 12_000_000n, // 0.012 SOL on two-buyer coins
   minBuy: 5_000_000n,
   minRealSol: 1_000_000_000n,
   maxRealSol: 30_000_000_000n,
@@ -27,12 +37,12 @@ const P = {
   maxDevBuy: 2_500_000_000n,
   minTrades: 3,
   maxBuyers: 2,
-  tpBps: 4_000n,
-  slBps: 800n,
-  maxHold: 20,
+  tpBps: 10_000n,
+  slBps: 1_500n,
+  maxHold: 60,
   fillTarget: 300,
   windowSeconds: 21_600,
-  maxSplit: 6,
+  maxSplit: 1,
   minPiece: 2_000_000n,
 };
 
@@ -242,7 +252,8 @@ export function createStrategy() {
         if (c.devBuy < P.minDevBuy || c.devBuy > P.maxDevBuy) continue;
         if (c.trades < P.minTrades || c.buyers.size > P.maxBuyers) continue;
         const maxBuy = state.maxBuyLamports(c.mint);
-        const amount = P.stake < maxBuy ? P.stake : maxBuy;
+        const want = c.buyers.size <= 1 ? P.stake : P.stakeTwoBuyers;
+        const amount = want < maxBuy ? want : maxBuy;
         if (amount < P.minBuy || free < amount + tx * 6n) continue;
         const buys = splitBuy(c.mint, amount, k, cap - orders.length);
         orders.push(...buys);
